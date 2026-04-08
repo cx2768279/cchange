@@ -1,0 +1,469 @@
+#!/usr/bin/env python3
+import os
+import sys
+import json
+import argparse
+import platform
+
+# 默认厂商配置
+DEFAULT_VENDORS = {
+    "火山": {
+        "name": "火山引擎",
+        "base_url": "https://ark.cn-beijing.volces.com/api/coding",
+        "auth_type": "oauth_token",  # oauth_token 或 api_key
+        "default_model": "ark-code-latest"
+    },
+    "deepseek": {
+        "name": "DeepSeek",
+        "base_url": "https://api.deepseek.com",
+        "auth_type": "api_key",
+        "default_model": "deepseek-chat"
+    },
+    "百炼": {
+        "name": "阿里百炼",
+        "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "auth_type": "api_key",
+        "default_model": "qwen-max"
+    },
+    "智普": {
+        "name": "智普AI",
+        "base_url": "https://open.bigmodel.cn/api/paas/v4",
+        "auth_type": "api_key",
+        "default_model": "glm-4"
+    },
+    "claude": {
+        "name": "Anthropic Claude",
+        "base_url": "https://api.anthropic.com",
+        "auth_type": "api_key",
+        "default_model": "claude-3-5-sonnet-20240620"
+    }
+}
+
+def load_vendors():
+    """加载厂商配置，包含默认和用户自定义"""
+    config = load_config()
+    custom_vendors = config.get("_vendors", {})
+    # 合并默认和自定义厂商
+    vendors = DEFAULT_VENDORS.copy()
+    vendors.update(custom_vendors)
+    return vendors
+
+def save_custom_vendor(vendor_key, vendor_config):
+    """保存自定义厂商到配置文件"""
+    config = load_config()
+    if "_vendors" not in config:
+        config["_vendors"] = {}
+    config["_vendors"][vendor_key] = vendor_config
+    save_config(config)
+
+def get_config_file_path():
+    """Get configuration file path based on OS"""
+    config_file_name = ".cchange_config.json"
+
+    if platform.system() == "Windows":
+        return os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), config_file_name)
+    else:
+        return os.path.join(os.path.expanduser("~"), config_file_name)
+
+CONFIG_FILE = get_config_file_path()
+
+def load_config():
+    """Load configuration from file with error handling"""
+    default_config = {
+        "_vendors": {},
+        "_model_aliases": {},
+        "_environments": {}
+    }
+
+    if os.path.exists(CONFIG_FILE):
+        try:
+            with open(CONFIG_FILE, "r") as f:
+                config = json.load(f)
+                # 合并默认配置
+                for key in default_config:
+                    if key not in config:
+                        config[key] = default_config[key]
+                return config
+        except (json.JSONDecodeError, IOError) as e:
+            print(f"Warning: Could not load config file: {e}")
+            return default_config
+    return default_config
+
+def get_all_environments():
+    """获取所有环境配置"""
+    config = load_config()
+    return config.get("_environments", {})
+
+def save_environment(env_name, env_config):
+    """保存环境配置，优先保存到_environments下"""
+    config = load_config()
+    config["_environments"][env_name] = env_config
+    # 如果顶级有同名配置，删除以避免冲突
+    if env_name in config and not env_name.startswith("_"):
+        del config[env_name]
+    save_config(config)
+
+def get_model_aliases():
+    """获取所有模型别名"""
+    config = load_config()
+    return config.get("_model_aliases", {})
+
+def save_model_alias(alias_name, model_name):
+    """保存模型别名"""
+    config = load_config()
+    config["_model_aliases"][alias_name] = model_name
+    save_config(config)
+
+def save_config(config):
+    """Save configuration to file with error handling"""
+    try:
+        with open(CONFIG_FILE, "w") as f:
+            json.dump(config, f, indent=2)
+    except IOError as e:
+        print(f"Error: Could not save config file: {e}")
+        sys.exit(1)
+
+def get_current_env():
+    current_env = os.environ.get("CCHANGE_CURRENT_ENV")
+    if current_env:
+        return current_env
+    return None
+
+def parse_api_key_string(api_key_str):
+    """Parse api_key string like 'apikey=xxx,url=yyy,model=zzz'
+
+    Supported keys:
+    - api_key / apikey: Anthropic API key
+    - oauth_token / oauthtoken: OAuth token
+    - url / base_url: API base URL
+    - model: Model name
+
+    Returns validated config dict
+    """
+    # Valid configuration keys (canonical forms)
+    VALID_KEYS = {
+        "api_key": ["api_key", "apikey"],
+        "oauth_token": ["oauth_token", "oauthtoken"],
+        "base_url": ["base_url", "url"],
+        "model": ["model"]
+    }
+
+    # Build reverse lookup: variant -> canonical
+    variant_to_canonical = {}
+    for canonical, variants in VALID_KEYS.items():
+        for variant in variants:
+            variant_to_canonical[variant] = canonical
+
+    config = {}
+    parts = api_key_str.split(",")
+    for part in parts:
+        part = part.strip()
+        if "=" in part:
+            key, value = part.split("=", 1)
+            key = key.strip().lower()
+            value = value.strip().strip('"').strip("'")
+
+            # Validate key
+            if key in variant_to_canonical:
+                canonical_key = variant_to_canonical[key]
+                config[canonical_key] = value
+            else:
+                print(f"Warning: Unknown configuration key '{key}'. Supported keys: api_key, oauth_token, url/base_url, model")
+
+    return config
+
+def interactive_add_environment():
+    """交互式添加环境"""
+    vendors = load_vendors()
+    print("请选择厂商:")
+    vendor_list = list(vendors.keys())
+    # 添加自定义选项
+    vendor_list.append("添加新厂商")
+    for i, vendor in enumerate(vendor_list, 1):
+        if vendor == "添加新厂商":
+            print(f"  {i}. {vendor}")
+        else:
+            print(f"  {i}. {vendor} ({vendors[vendor]['name']})")
+
+    while True:
+        try:
+            choice = int(input("\n请输入厂商序号: "))
+            if 1 <= choice <= len(vendor_list):
+                selected_vendor = vendor_list[choice - 1]
+                break
+            else:
+                print(f"请输入1到{len(vendor_list)}之间的数字")
+        except ValueError:
+            print("请输入有效的数字")
+
+    if selected_vendor == "添加新厂商":
+        # 自定义厂商
+        vendor_key = input("请输入厂商简称(如: 豆包): ")
+        vendor_name = input("请输入厂商全称: ")
+        base_url = input("请输入API base_url: ")
+        auth_type = input("请输入认证类型(api_key/oauth_token，默认: api_key): ") or "api_key"
+        default_model = input("请输入默认模型名称: ")
+
+        # 保存自定义厂商
+        new_vendor = {
+            "name": vendor_name,
+            "base_url": base_url,
+            "auth_type": auth_type,
+            "default_model": default_model
+        }
+        save_custom_vendor(vendor_key, new_vendor)
+        print(f"✅ 已成功添加新厂商: {vendor_name}")
+
+        selected_vendor = vendor_key
+        vendor_config = new_vendor
+    else:
+        # 预设厂商
+        vendor_config = vendors[selected_vendor]
+
+    env_name = input(f"\n请输入环境名称(默认: {selected_vendor}): ") or selected_vendor
+
+    # 获取base_url
+    base_url = vendor_config["base_url"]
+    print(f"base_url: {base_url}")
+    modify_url = input("是否修改base_url? (y/N): ").lower().strip()
+    if modify_url in ['y', 'yes']:
+        base_url = input("请输入新的base_url: ")
+
+    # 获取认证信息
+    auth_type = vendor_config["auth_type"]
+    auth_value = input(f"请输入{auth_type}: ")
+
+    # 获取模型名称
+    default_model = vendor_config.get("default_model", "")
+    model = input(f"请输入模型名称(默认: {default_model}): ") or default_model
+
+    # 构建配置
+    env_config = {
+        auth_type: auth_value,
+        "base_url": base_url,
+        "model": model
+    }
+
+    # 保存配置
+    save_environment(env_name, env_config)
+
+    print(f"\n✅ 成功添加环境 '{env_name}'")
+    print(f"   厂商: {vendor_config['name']}")
+    print(f"   {auth_type}: {auth_value[:4]}...{auth_value[-4:]}")
+    print(f"   base_url: {base_url}")
+    print(f"   模型: {model}")
+
+def add_environment(env_name, api_key_config):
+    # Parse api key config
+    env_config = parse_api_key_string(api_key_config)
+    save_environment(env_name, env_config)
+    print(f"Successfully added/updated environment '{env_name}'")
+
+def switch_environment(env_name):
+    """Switch to the specified environment and print export commands
+
+    On Linux/Mac, use: eval $(cchange switch <env_name>)
+    On Windows, use cchange.ps1 switch <env_name> to set variables directly
+    """
+    environments = get_all_environments()
+    if env_name not in environments:
+        print(f"Error: Environment '{env_name}' not found. Use 'cchange add {env_name} <config>' to add it.")
+        return False
+
+    env_config = environments[env_name]
+
+    # Normalize config keys to support both old and new formats
+    def get_env_value(key, aliases):
+        for k in [key] + aliases:
+            if k in env_config:
+                return env_config[k]
+        return None
+
+    # Get values with fallback to old key names
+    api_key = get_env_value("api_key", ["apikey"])
+    oauth_token = get_env_value("oauth_token", ["oauthtoken"])
+    base_url = get_env_value("base_url", ["url"])
+    model = env_config.get("model")
+
+    # Generate commands to set environment variables based on OS
+    if platform.system() == "Windows":
+        commands = []
+        if api_key:
+            commands.append(f"set ANTHROPIC_API_KEY={api_key}")
+        if oauth_token:
+            commands.append(f"set ANTHROPIC_OAUTH_TOKEN={oauth_token}")
+        if base_url:
+            commands.append(f"set ANTHROPIC_BASE_URL={base_url}")
+        if model:
+            commands.append(f"set ANTHROPIC_MODEL={model}")
+            commands.append(f"set ANTHROPIC_SMALL_FAST_MODEL={model}")
+        commands.append(f"set CCHANGE_CURRENT_ENV={env_name}")
+
+        # For Windows CMD, print set commands
+        print("\n".join(commands))
+        print("\nNote: These are temporary commands for the current session.")
+        print("For PowerShell, use: cchange.ps1 switch <env_name>")
+        print("To permanently set variables, use setx (limited to 1024 characters):")
+        for cmd in commands[:-1]:  # Skip CCHANGE_CURRENT_ENV
+            print(f"  setx {cmd.replace('set ', '')}")
+    else:
+        commands = []
+        if api_key:
+            commands.append(f"export ANTHROPIC_API_KEY='{api_key}'")
+        if oauth_token:
+            commands.append(f"export ANTHROPIC_OAUTH_TOKEN='{oauth_token}'")
+        if base_url:
+            commands.append(f"export ANTHROPIC_BASE_URL='{base_url}'")
+        if model:
+            commands.append(f"export ANTHROPIC_MODEL='{model}'")
+            commands.append(f"export ANTHROPIC_SMALL_FAST_MODEL='{model}'")
+        commands.append(f"export CCHANGE_CURRENT_ENV='{env_name}'")
+
+        # For Linux/Mac, print eval-friendly commands
+        print("; ".join(commands))
+        print("\nTo apply these changes, use: eval $(cchange switch <env_name>)", file=sys.stderr)
+
+    return True
+
+def list_environments():
+    environments = get_all_environments()
+    current_env = get_current_env()
+    if environments:
+        print("Available environments:")
+        for env_name, env_config in environments.items():
+            marker = ">" if env_name == current_env else " "
+            key_type = "API Key"
+            if "oauth_token" in env_config:
+                key_type = "OAuth Token"
+            masked_key = None
+            if "api_key" in env_config:
+                api_key = env_config["api_key"]
+                if len(api_key) > 8:
+                    masked_key = api_key[:4] + "..." + api_key[-4:]
+            elif "oauth_token" in env_config:
+                oauth_token = env_config["oauth_token"]
+                if len(oauth_token) > 8:
+                    masked_key = oauth_token[:4] + "..." + oauth_token[-4:]
+            url = env_config.get("base_url", env_config.get("url", ""))
+            model = env_config.get("model", "")
+            
+            details = []
+            if masked_key:
+                details.append(f"({key_type}): {masked_key}")
+            if url:
+                details.append(f"URL: {url}")
+            if model:
+                details.append(f"Model: {model}")
+            
+            print(f"  {marker} {env_name} {', '.join(details)}")
+    else:
+        print("No environments configured. Use 'cchange add <env_name> <config>' to add your first environment.")
+
+def show_current_env():
+    """Show current environment configuration with masked sensitive values"""
+    current_env = get_current_env()
+    config = load_config()
+    if current_env:
+        print(f"Current environment: {current_env}")
+        env_config = config.get(current_env, {})
+        if "api_key" in env_config:
+            api_key = env_config["api_key"]
+            masked_key = api_key[:4] + "..." + api_key[-4:] if len(api_key) > 8 else "***"
+            print(f"API Key: {masked_key}")
+        if "oauth_token" in env_config:
+            oauth_token = env_config["oauth_token"]
+            masked_token = oauth_token[:4] + "..." + oauth_token[-4:] if len(oauth_token) > 8 else "***"
+            print(f"OAuth Token: {masked_token}")
+        if "base_url" in env_config:
+            print(f"Base URL: {env_config['base_url']}")
+        if "model" in env_config:
+            print(f"Model: {env_config['model']}")
+            print(f"Small Fast Model: {env_config['model']} (same as main model)")
+    else:
+        print("No environment currently active")
+
+def print_config(raw=False):
+    """Print configuration, optionally hiding sensitive values"""
+    config = load_config()
+
+    if raw:
+        print(json.dumps(config, indent=2, ensure_ascii=False))
+        return
+
+    # Create a copy with masked sensitive values
+    def mask_sensitive(obj):
+        if isinstance(obj, dict):
+            masked = {}
+            for key, value in obj.items():
+                if key in ["api_key", "oauth_token"]:
+                    if isinstance(value, str) and len(value) > 8:
+                        masked[key] = value[:4] + "..." + value[-4:]
+                    else:
+                        masked[key] = "***"
+                else:
+                    masked[key] = mask_sensitive(value)
+            return masked
+        elif isinstance(obj, list):
+            return [mask_sensitive(item) for item in obj]
+        else:
+            return obj
+
+    masked_config = mask_sensitive(config)
+    print(json.dumps(masked_config, indent=2, ensure_ascii=False))
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Manage Anthropic API keys for different environments"
+    )
+    
+    subparsers = parser.add_subparsers(title="Commands", dest="command")
+    
+    # Switch environment command
+    switch_parser = subparsers.add_parser("switch", aliases=["s"], help="Switch to an environment")
+    switch_parser.add_argument("env_name", help="Environment name to switch to")
+    
+    # Add environment command
+    add_parser = subparsers.add_parser("add", aliases=["a"], help="Add or update an environment")
+    add_parser.add_argument("env_name", nargs="?", help="Environment name to add/update (optional for interactive mode)")
+    add_parser.add_argument("api_key_config", nargs="?", help="API key config (apikey=xxx,url=yyy,model=zzz)")
+    
+    # List environments command
+    list_parser = subparsers.add_parser("list", aliases=["l"], help="List all available environments")
+    
+    # Show current environment command
+    current_parser = subparsers.add_parser("current", aliases=["c"], help="Show current environment")
+
+    # Print configuration command
+    config_parser = subparsers.add_parser("config", help="Print configuration (use --raw to show sensitive values)")
+    config_parser.add_argument("--raw", action="store_true", help="Print raw configuration including sensitive values")
+    
+    # Handle cases without subcommands (e.g., "cchange A" instead of "cchange switch A")
+    # Skip help flags and known commands
+    skip_patterns = ["list", "current", "l", "c", "switch", "add", "s", "a", "config", "--help", "-h", "--version"]
+    if len(sys.argv) == 2 and not any(sys.argv[1].startswith(p) or sys.argv[1] == p for p in skip_patterns):
+        switch_environment(sys.argv[1])
+        sys.exit(0)
+    
+    # Parse arguments
+    args = parser.parse_args()
+    
+    # Execute commands
+    if args.command in ["switch", "s"]:
+        switch_environment(args.env_name)
+    elif args.command in ["add", "a"]:
+        if not args.env_name or not args.api_key_config:
+            # 进入交互模式
+            interactive_add_environment()
+        else:
+            add_environment(args.env_name, args.api_key_config)
+    elif args.command in ["list", "l"]:
+        list_environments()
+    elif args.command in ["current", "c"]:
+        show_current_env()
+    elif args.command == "config":
+        print_config(raw=args.raw)
+    else:
+        parser.print_help()
+
+if __name__ == "__main__":
+    main()
