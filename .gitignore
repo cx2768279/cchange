@@ -39,3 +39,10 @@ Thumbs.db
 # Temporary files
 *.tmp
 *.log
+
+# Development artifacts
+findings.md
+progress.md
+task_plan.md
+quickstart.sh
+run-cchange.sh
